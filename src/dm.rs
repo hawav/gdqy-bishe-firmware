@@ -12,8 +12,10 @@ use rtt_target::rprintln;
 
 use crate::{can::Motor, CAN1};
 
+const MOTOR_ID: u16 = 0x20c;
+
 pub fn set_speed(speed: f32) {
-    const LIMIT: f32 = 8.;
+    const LIMIT: f32 = 3.;
 
     let speed = if speed > LIMIT {
         LIMIT
@@ -26,7 +28,7 @@ pub fn set_speed(speed: f32) {
     let mut data = [0u8; 4];
     data[..4].copy_from_slice(&speed.to_le_bytes());
 
-    // rprintln!("{}", speed);
+    // rprintln!("DMSPEED {}", speed);
 
     free(|cs| {
         _ = CAN1
@@ -34,7 +36,7 @@ pub fn set_speed(speed: f32) {
             .borrow_mut()
             .as_mut()
             .unwrap()
-            .transmit(&Frame::new_data(StandardId::new(0x210).unwrap(), data));
+            .transmit(&Frame::new_data(StandardId::new(MOTOR_ID).unwrap(), data));
     });
 }
 
@@ -46,7 +48,7 @@ pub fn set_zero() {
             .as_mut()
             .unwrap()
             .transmit(&Frame::new_data(
-                StandardId::new(0x101).unwrap(),
+                StandardId::new(0x20c).unwrap(),
                 [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe],
             )));
     });
@@ -75,7 +77,7 @@ pub fn init() {
             .as_mut()
             .unwrap()
             .transmit(&Frame::new_data(
-                StandardId::new(0x210).unwrap(),
+                StandardId::new(MOTOR_ID).unwrap(),
                 [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfc],
             )));
     });
@@ -92,8 +94,11 @@ pub fn angle() -> u16 {
 
 pub fn feedback(motor: Motor, frame: DMFeedbackFrame) {
     _ = INIT.compare_exchange(0, frame.pos(), Ordering::Relaxed, Ordering::Relaxed);
-    // rprintln!("{}", frame.id());
-    // rprintln!("{:?}", frame.err());
+    rprintln!("{}", frame.pos());
+    if let Some(err) = frame.err() {
+        init();
+        rprintln!("{:?}", err);
+    }
     ANGLE.store(frame.pos(), Ordering::Relaxed);
 }
 

@@ -14,6 +14,7 @@ use crate::{
     dm::{self, DMFeedbackFrame},
     gm6020,
     motor::MOTOR_COUNT_FOR_ONE_CAN,
+    super_cap,
 };
 
 pub static CAN1: Mutex<RefCell<Option<bxcan::Can<stm32f4xx_hal::can::Can<pac::CAN1>>>>> =
@@ -113,40 +114,49 @@ pub fn handle_frame(can: CAN, frame: Frame) -> Result<(), Error> {
         bxcan::Id::Extended(_) => unimplemented!(),
     };
 
-    // rprintln!("{:?} {:?}", can, frame.id());
-
-    let motor = Motor::try_from((can, id))?;
-
-    if !ONLINE_FLAGS[motor.linear_idx()].swap(true, Ordering::Relaxed) {
-        rprint!("{} 号电机 ", motor.linear_idx());
-
-        match motor.module_idx() {
-            MotorIdx::C620(idx) => {
-                rprintln!("C620 {} 号电机已连接", idx + 1);
-            }
-            MotorIdx::GM6020(idx) => {
-                rprintln!("GM6020 {} 号电机已连接", idx + 1);
-            }
-            MotorIdx::DM => {
-                rprintln!("达妙电机已连接")
-            }
-        }
-    }
-
-    match motor.module_idx() {
-        MotorIdx::C620(idx) => {
+    match id {
+        0x211 => {
+            // 超级电容反馈帧
             let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-            c620::feedback(motor, DJIFeedbackFrame::from(data));
+            super_cap::feedback(data);
         }
-        MotorIdx::GM6020(idx) => {
-            let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-            gm6020::feedback(motor, DJIFeedbackFrame::from(data));
+        _ => {
+            // rprintln!("{:?} {:?}", can, frame.id());
+
+            let motor = Motor::try_from((can, id))?;
+
+            if !ONLINE_FLAGS[motor.linear_idx()].swap(true, Ordering::Relaxed) {
+                rprint!("{} 号电机 ", motor.linear_idx());
+
+                match motor.module_idx() {
+                    MotorIdx::C620(idx) => {
+                        rprintln!("C620 {} 号电机已连接", idx + 1);
+                    }
+                    MotorIdx::GM6020(idx) => {
+                        rprintln!("GM6020 {} 号电机已连接", idx + 1);
+                    }
+                    MotorIdx::DM => {
+                        rprintln!("达妙电机已连接")
+                    }
+                }
+            }
+
+            match motor.module_idx() {
+                MotorIdx::C620(idx) => {
+                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
+                    c620::feedback(motor, DJIFeedbackFrame::from(data));
+                }
+                MotorIdx::GM6020(idx) => {
+                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
+                    gm6020::feedback(motor, DJIFeedbackFrame::from(data));
+                }
+                MotorIdx::DM => {
+                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
+                    dm::feedback(motor, DMFeedbackFrame::new(data));
+                }
+                _ => unreachable!(),
+            }
         }
-        MotorIdx::DM => {
-            let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-            dm::feedback(motor, DMFeedbackFrame::new(data));
-        }
-        _ => unreachable!(),
     }
 
     Ok(())

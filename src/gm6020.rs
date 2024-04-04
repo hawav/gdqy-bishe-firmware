@@ -12,7 +12,12 @@ use crate::{
 pub fn feedback(motor: Motor, frame: DJIFeedbackFrame) {
     // rprintln!("{:?}", frame);
 
-    let force = motor::feedback(motor, frame.speed as f32, frame.angle as f32);
+    let force = motor::feedback(
+        motor,
+        frame.speed as f32,
+        frame.angle as f32,
+        frame.current as f32,
+    );
 
     set_force(motor, force_limit(force));
 }

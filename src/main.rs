@@ -18,16 +18,18 @@ use ch104::CH104_FRAME_RECEIVED;
 use cortex_m::interrupt::{free, Mutex};
 use cortex_m_rt::entry;
 use dr16::{Switch, DR16_FRAME_RECEIVED};
+use embedded_hal::watchdog::Watchdog;
 use hal::{
     can::CanExt,
-    dma::{config::DmaConfig, DmaFlag, StreamsTuple, Transfer},
+    dma::{config::DmaConfig, DmaFlag, StreamX, StreamsTuple, Transfer},
     gpio::GpioExt,
     interrupt,
-    pac::{self, USART6},
+    pac::{self, DMA2, TIM4, USART6},
     prelude::*,
     rcc::RccExt,
-    timer::{self, Channel, Channel3},
+    timer::{self, Channel, Channel3, ChannelBuilder, PwmHz},
     uart,
+    watchdog::IndependentWatchdog,
 };
 use nb::block;
 use num_traits::Signed;
@@ -41,13 +43,37 @@ use crate::{
     ch104::ch104_recv,
     dr16::{dr16_recv, RCFrame},
     motor::FeedbackType,
-    referee::Frame,
+    referee::{Frame, U6},
 };
 
 #[allow(unused_imports)]
 use num_traits::float::Float;
 
-static U6: Mutex<RefCell<Option<uart::Rx<USART6>>>> = Mutex::new(RefCell::new(None));
+static BUZZER: Mutex<RefCell<Option<PwmHz<TIM4, ChannelBuilder<TIM4, 2>>>>> =
+    Mutex::new(RefCell::new(None));
+
+pub fn start_buzzer() {
+    free(|cs| {
+        BUZZER
+            .borrow(cs)
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .enable(Channel::C3)
+    });
+}
+
+pub fn stop_buzzer() {
+    free(|cs| {
+        BUZZER
+            .borrow(cs)
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .disable(Channel::C3)
+    });
+}
+
 static U1_RX_TRANSFER: Mutex<
     RefCell<
         Option<
@@ -79,6 +105,13 @@ static U3_RX_TRANSFER: Mutex<
 static mut DR16_FRAME: MaybeUninit<[u8; 18]> = MaybeUninit::uninit();
 static mut CH104_FRAME: MaybeUninit<[u8; 82]> = MaybeUninit::uninit();
 
+static mut FEED_SPEED: f32 = 3000.;
+
+#[cfg(debug_assertions)]
+const SHOOT_SPEED: f32 = 550.;
+#[cfg(not(debug_assertions))]
+const SHOOT_SPEED: f32 = 7500.;
+
 #[entry]
 fn main() -> ! {
     rtt_init_print!();
@@ -105,6 +138,12 @@ fn main() -> ! {
 
     let dma1 = StreamsTuple::new(dp.DMA1);
     let dma2 = StreamsTuple::new(dp.DMA2);
+
+    let mut buzzer = dp.TIM4.pwm_hz(Channel3::new(pd.pd14), 3.kHz(), &clocks);
+    buzzer.set_polarity(timer::Channel::C3, timer::Polarity::ActiveHigh);
+    buzzer.set_duty(timer::Channel::C3, buzzer.get_max_duty() / 2);
+
+    free(|cs| *BUZZER.borrow(cs).borrow_mut() = Some(buzzer));
 
     // 裁判系统串口
     {
@@ -194,12 +233,6 @@ fn main() -> ! {
 
         u1.listen_idle();
 
-        pac::NVIC::unpend(interrupt::DMA2_STREAM5);
-        unsafe { pac::NVIC::unmask(interrupt::DMA2_STREAM5) };
-
-        pac::NVIC::unpend(interrupt::USART1);
-        unsafe { pac::NVIC::unmask(interrupt::USART1) };
-
         let mut rx_transfer = Transfer::init_peripheral_to_memory(
             dma2.5,
             u1,
@@ -234,12 +267,6 @@ fn main() -> ! {
             .unwrap();
 
         u3.listen_idle();
-
-        pac::NVIC::unpend(interrupt::DMA1_STREAM1);
-        unsafe { pac::NVIC::unmask(interrupt::DMA1_STREAM1) };
-
-        pac::NVIC::unpend(interrupt::USART3);
-        unsafe { pac::NVIC::unmask(interrupt::USART3) };
 
         let mut rx_transfer = Transfer::init_peripheral_to_memory(
             dma1.1,
@@ -281,9 +308,6 @@ fn main() -> ! {
             *CAN1.borrow(cs).borrow_mut() = Some(can);
         });
 
-        pac::NVIC::unpend(interrupt::CAN1_RX0);
-        unsafe { pac::NVIC::unmask(interrupt::CAN1_RX0) };
-
         // loop {
         //     block!(can.transmit(&Frame::new_data(StandardId::new(0x200).unwrap(), [0x10; 8])))
         //         .unwrap();
@@ -304,20 +328,47 @@ fn main() -> ! {
         free(|cs| {
             *CAN2.borrow(cs).borrow_mut() = Some(can);
         });
-
-        pac::NVIC::unpend(interrupt::CAN2_RX0);
-        unsafe { pac::NVIC::unmask(interrupt::CAN2_RX0) };
     };
 
-    static mut RCFRAME: RCFrame = RCFrame::default();
-    unsafe { RCFRAME = dr16::wait() };
+    rprintln!("准备开中断");
+
+    // 开中断
+    pac::NVIC::unpend(interrupt::CAN1_RX0);
+    unsafe { pac::NVIC::unmask(interrupt::CAN1_RX0) };
+
+    pac::NVIC::unpend(interrupt::CAN2_RX0);
+    unsafe { pac::NVIC::unmask(interrupt::CAN2_RX0) };
+
+    pac::NVIC::unpend(interrupt::DMA1_STREAM1);
+    unsafe { pac::NVIC::unmask(interrupt::DMA1_STREAM1) };
+
+    pac::NVIC::unpend(interrupt::USART3);
+    unsafe { pac::NVIC::unmask(interrupt::USART3) };
+
+    pac::NVIC::unpend(interrupt::DMA2_STREAM5);
+    unsafe { pac::NVIC::unmask(interrupt::DMA2_STREAM5) };
+
+    pac::NVIC::unpend(interrupt::USART6);
+    unsafe { pac::NVIC::unmask(interrupt::USART6) };
+
+    pac::NVIC::unpend(interrupt::USART1);
+    unsafe { pac::NVIC::unmask(interrupt::USART1) };
 
     // delay.delay_ms(1500);
 
+    rprintln!("中断已开");
+
     // 达妙电机初始弧度
     let dm_init = dm::wait_for_init();
-    // dm::set_zero();
+    // let dm_init = 0.;
     rprintln!("dm_init {}", dm_init);
+
+    // 设置零点
+    // dm::set_zero();
+    // loop {}
+
+    static mut RCFRAME: RCFrame = RCFrame::default();
+    unsafe { RCFRAME = dr16::wait() };
 
     // 陀螺仪初始转向弧度
     let ch104_init = ch104::wait_for_init();
@@ -369,31 +420,35 @@ fn main() -> ! {
     //     // c620::set_force(Motor::try_from((CAN::CAN2, 0x201)).unwrap(), 300);
     // }
 
-    static mut YAW: f32 = 0.;
-    static mut YAW_MANUAL: f32 = 0.;
-
     static mut S: f32 = 0.;
     unsafe { S = motor::wait_for_init(21) };
+    dm::set_speed(0.);
 
-    let mut buzzer = dp.TIM4.pwm_hz(Channel3::new(pd.pd14), 3.kHz(), &clocks);
-    buzzer.set_polarity(timer::Channel::C3, timer::Polarity::ActiveHigh);
-    buzzer.set_duty(timer::Channel::C3, buzzer.get_max_duty() / 2);
     // buzzer.enable(Channel::C3);
 
+    super_cap::set_power_limit(30);
     let mut target_yaw = 0.;
+
+    let mut iwdg = IndependentWatchdog::new(dp.IWDG);
+    iwdg.start(1000.millis());
+
+    rprintln!("进入循环");
 
     loop {
         let mut dm_speed = 0.;
 
         let dr16_result = dr16_recv();
         if let Ok(rc) = dr16_result.as_ref() {
+            iwdg.feed();
+            // rprintln!("{:?}", rc);
+
             // 目标航向
             target_yaw += -(rc.lx + (rc.mx as f32) / 100.) * 0.05;
 
             // 摩擦轮
             if rc.swr == Switch::L || rc.ml != 0 || rc.mr != 0 {
-                motor::set_target(FeedbackType::Speed, 12, 7500.);
-                motor::set_target(FeedbackType::Speed, 13, -7500.);
+                motor::set_target(FeedbackType::Speed, 12, SHOOT_SPEED);
+                motor::set_target(FeedbackType::Speed, 13, -SHOOT_SPEED);
             } else {
                 motor::set_target(FeedbackType::Speed, 12, 0.);
                 motor::set_target(FeedbackType::Speed, 13, 0.);
@@ -401,13 +456,10 @@ fn main() -> ! {
 
             // 供弹
             if rc.swr == Switch::L || rc.ml != 0 {
-                motor::set_target(FeedbackType::Speed, 4, -1400.);
+                motor::set_target(FeedbackType::Speed, 4, -unsafe { FEED_SPEED });
             } else {
                 motor::set_target(FeedbackType::Speed, 4, 0.);
             }
-
-            // 小陀螺
-            let spin = if rc.swl == Switch::L { 1. } else { 0. };
 
             // 俯仰
             unsafe {
@@ -436,44 +488,51 @@ fn main() -> ! {
 
                 static mut LAST: Option<f32> = None;
 
-                let err = -(dm::angle() as f32 - 32768.);
-                // rprintln!("{}", dm::angle());
+                if rc.sw() == 0 {
+                    // 设置 0 点
+                    dm::set_zero();
+                    rprintln!("设0");
+                }
 
-                let r = {
-                    if err.abs() < 50. {
-                        LAST = None;
+                // 小陀螺
+                let r = if rc.swl == Switch::L {
+                    1500.
+                } else if rc.swl == Switch::M {
+                    let err = -(dm::angle() as f32 - 32768.);
+                    // rprintln!("{}", dm::angle());
 
-                        0.
+                    let r = {
+                        if err.abs() < 50. {
+                            LAST = None;
+
+                            0.
+                        } else {
+                            let r = err * 1. + (err - LAST.unwrap_or(err)) * 0.3;
+
+                            LAST = Some(err);
+
+                            r
+                        }
+                    };
+
+                    if r > 2000. {
+                        2000.
+                    } else if r < -2000. {
+                        -2000.
                     } else {
-                        let r = err * 1. + (err - LAST.unwrap_or(err)) * 1.;
-
-                        LAST = Some(err);
-
                         r
                     }
-                };
-
-                let r = if r > 2000. {
-                    2000.
-                } else if r < -2000. {
-                    -2000.
                 } else {
-                    r
+                    0.
                 };
-
-                // let r = 0.;
 
                 cc::set_speed(
-                    mapped_x * 5000.,
-                    mapped_y * 5000.,
+                    mapped_x * super_cap::BOOST_FACTOR,
+                    mapped_y * super_cap::BOOST_FACTOR,
                     r,
                     // (spin + rc.lx + rc.key.z()) * 3000.,
                 );
 
-                YAW += (spin + rc.lx) * 0.051;
-
-                // rprintln!("YAW_MANUAL={}", YAW_MANUAL);
-                YAW_MANUAL += (rc.scroll * PI / 30.) + (-rc.mx as f32 / 2000.);
                 // rprintln!("{}", POS);
 
                 // 一圈大概 16384
@@ -482,7 +541,7 @@ fn main() -> ! {
 
         let ch104_result = ch104_recv();
         if let Ok(frame) = ch104_result {
-            // rprintln!("{}", frame.yaw);
+            rprintln!("{}", frame.yaw);
             unsafe {
                 static mut COUNT: isize = 0;
                 static mut LAST: Option<f32> = None;
@@ -521,47 +580,16 @@ fn main() -> ! {
                 // rprintln!("{} {}", infinite_rad, ch104_init);
 
                 let err = (infinite_rad) - (target_yaw);
-                // POS += err * 0.01;
 
-                // rprintln!(
-                //     "ir={} count={} rad={} im={} is={} tg={}",
-                //     infinite_rad,
-                //     COUNT,
-                //     yaw,
-                //     dm_init,
-                //     ch104_init,
-                //     POS
-                // );
+                dm_speed += -err * 7.;
 
-                // if RCFRAME.swl == Switch::H {
-                //     dm::set_pos(0., PI);
-                // } else {
-                //     dm::set_pos(POS + YAW + YAW_MANUAL, PI * 2.);
-                // }
-
-                // dm::set_pos(-infinite_rad, 2. * PI);
-
-                // dm::set_pos(POS);
-
-                dm_speed += -err * 8.;
+                // #[cfg(not(debug_assertions))]
                 dm::set_speed(dm_speed);
             }
         }
 
         // if dr16_result.is_ok() {
         // }
-    }
-}
-
-fn calc_err(target: f32, actual: f32) -> f32 {
-    if actual > target + PI {
-        // 突然变得很大
-        actual - (target + 2. * PI)
-    } else if actual + PI < target {
-        // 突然变得很小
-        (actual + 2. * PI) - target
-    } else {
-        actual - target
     }
 }
 
@@ -596,16 +624,24 @@ fn USART3() {
 // 裁判系统
 #[interrupt]
 fn USART6() {
+    pac::NVIC::unpend(interrupt::USART6);
     free(|cs| {
         let mut u6 = U6.borrow(cs).borrow_mut();
         let u6 = u6.as_mut().unwrap();
         if u6.is_rx_not_empty() {
             // 数据就绪
-            referee::handle_single_byte_data(u6.read().unwrap());
+            match u6.read() {
+                Ok(dat) => {
+                    referee::handle_single_byte_data(dat);
+                }
+                Err(_) => {}
+            }
         }
         if u6.is_idle() {
+            u6.clear_idle_interrupt();
             // 重置状态机
-            referee::reset_rx_state();
+            // rprintln!("重置状态机");
+            // referee::reset_rx_state();
         }
     })
 }

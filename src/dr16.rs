@@ -16,7 +16,7 @@ pub fn wait() -> RCFrame {
         if let Ok(frame) = dr16_recv() {
             if frame.lx.abs() < 0.01 {
                 return frame;
-            }else{
+            } else {
                 rprintln!("DR16 对齐问题");
             }
         }
@@ -55,6 +55,12 @@ pub struct RCFrame {
     pub key: Key,
 }
 
+impl RCFrame {
+    pub fn sw(&self) -> usize {
+        self.swl as usize * 3 + self.swr as usize
+    }
+}
+
 #[derive(Debug)]
 pub struct Key(u16);
 
@@ -77,6 +83,14 @@ impl Key {
 
     pub fn d(&self) -> bool {
         (self.0 & 1 << 3) != 0
+    }
+
+    pub fn shift(&self) -> bool {
+        (self.0 & 1 << 4) != 0
+    }
+
+    pub fn ctrl(&self) -> bool {
+        (self.0 & 1 << 5) != 0
     }
 
     pub fn q(&self) -> bool {
@@ -174,11 +188,11 @@ impl RCFrame {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Switch {
-    H,
-    M,
-    L,
+    H = 0,
+    M = 1,
+    L = 2,
 }
 
 impl TryFrom<u8> for Switch {

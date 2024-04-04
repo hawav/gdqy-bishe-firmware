@@ -26,7 +26,12 @@ impl From<[u8; 8]> for DJIFeedbackFrame {
 
 // idx 0~7
 pub fn feedback(motor: Motor, frame: DJIFeedbackFrame) {
-    let force = motor::feedback(motor, frame.speed as f32, frame.angle as f32);
+    let force = motor::feedback(
+        motor,
+        frame.speed as f32,
+        frame.angle as f32,
+        frame.current as f32,
+    );
 
     set_force(motor, force_limit(force));
 }

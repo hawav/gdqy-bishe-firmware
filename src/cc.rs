@@ -15,9 +15,12 @@ pub fn set_speed(x: f32, y: f32, r: f32) {
         let speed_rl = -X + Y + r;
         let speed_rr = -X - Y + r;
 
-        motor::set_target(FeedbackType::Speed, 0, speed_fl);
-        motor::set_target(FeedbackType::Speed, 1, speed_fr);
-        motor::set_target(FeedbackType::Speed, 2, speed_rl);
-        motor::set_target(FeedbackType::Speed, 3, speed_rr);
+        #[cfg(not(debug_assertions))]
+        {
+            motor::set_target(FeedbackType::Speed, 0, speed_fl);
+            motor::set_target(FeedbackType::Speed, 1, speed_fr);
+            motor::set_target(FeedbackType::Speed, 2, speed_rl);
+            motor::set_target(FeedbackType::Speed, 3, speed_rr);
+        }
     }
 }
