@@ -1,4 +1,9 @@
-use core::{cell::RefCell, mem::size_of, ptr::read_unaligned};
+use core::{
+    cell::RefCell,
+    mem::size_of,
+    ptr::read_unaligned,
+    sync::atomic::{AtomicU16, AtomicUsize, Ordering},
+};
 
 use cortex_m::interrupt::{free, Mutex};
 use rtt_target::rprintln;
@@ -69,20 +74,38 @@ impl TryFrom<(u16, &[u8])> for Frame {
                 // 返回包含PerformanceData的Frame::PerformanceData
                 Frame::PowerHeatData(data)
             }
+            0x0304 => {
+                unsafe {
+                    RC.mx = i16::from_le_bytes(buf[0..2].try_into().unwrap());
+                    RC.my = -i16::from_le_bytes(buf[2..4].try_into().unwrap());
+                    RC.mscroll = i16::from_le_bytes(buf[4..6].try_into().unwrap());
+                    RC.key = Key(u16::from_le_bytes(buf[8..10].try_into().unwrap()));
+                    // rprintln!("x={} y={} s={} key={:?}", RC.mx, RC.my, mscroll, key);
+                }
+
+                // rprintln!("x={} y={} s={} key={:?}", mx, my, mscroll, key);
+                // rprintln!("{:04X?}", cmd);
+                // rprintln!("{:02X?}", buf);
+                return Err(());
+            }
             _ => return Err(()),
         })
     }
 }
+
+static GUN_HEAT_MAX: AtomicU16 = AtomicU16::new(50);
 
 pub fn handle_frame(cmd: Frame) {
     match cmd {
         Frame::PerformanceData(p) => {
             let pwr = level_to_power_limit(p.robot_level.into());
             super_cap::set_power_limit(pwr);
+            GUN_HEAT_MAX.store(p.gun_heat_max, Ordering::Relaxed);
             // rprintln!("{:?}", p);
         }
         Frame::PowerHeatData(p) => {
-            let err = p.shooter_17mm_1_barrel_heat as f32 - 200.;
+            let err = p.shooter_17mm_1_barrel_heat as f32
+                - (GUN_HEAT_MAX.load(Ordering::Relaxed) as f32 - 20.);
             unsafe {
                 static mut LAST: f32 = 0.;
                 let v = (err * 1.) + (err - LAST) * 50.;
@@ -190,3 +213,98 @@ pub fn handle_single_byte_data(dat: u8) {
 
     unsafe { RX_STATE = new_state }
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct Key(u16);
+
+impl Key {
+    fn yaxis(&self) -> f32 {
+        match (self.w(), self.s()) {
+            (true, true) => 0.,
+            (true, false) => 1.,
+            (false, true) => -1.,
+            (false, false) => 0.,
+        }
+    }
+
+    fn xaxis(&self) -> f32 {
+        match (self.d(), self.a()) {
+            (true, true) => 0.,
+            (true, false) => 1.,
+            (false, true) => -1.,
+            (false, false) => 0.,
+        }
+    }
+
+    fn zaxis(&self) -> f32 {
+        match (self.e(), self.q()) {
+            (true, true) => 0.,
+            (true, false) => 1.,
+            (false, true) => -1.,
+            (false, false) => 0.,
+        }
+    }
+
+    fn w(&self) -> bool {
+        self.0 & (1 << 0) != 0
+    }
+    fn s(&self) -> bool {
+        self.0 & (1 << 1) != 0
+    }
+    fn a(&self) -> bool {
+        self.0 & (1 << 2) != 0
+    }
+    fn d(&self) -> bool {
+        self.0 & (1 << 3) != 0
+    }
+    fn shift(&self) -> bool {
+        self.0 & (1 << 4) != 0
+    }
+    fn ctrl(&self) -> bool {
+        self.0 & (1 << 5) != 0
+    }
+    fn q(&self) -> bool {
+        self.0 & (1 << 6) != 0
+    }
+    fn e(&self) -> bool {
+        self.0 & (1 << 7) != 0
+    }
+    fn r(&self) -> bool {
+        self.0 & (1 << 8) != 0
+    }
+    fn f(&self) -> bool {
+        self.0 & (1 << 9) != 0
+    }
+    fn g(&self) -> bool {
+        self.0 & (1 << 10) != 0
+    }
+    fn z(&self) -> bool {
+        self.0 & (1 << 11) != 0
+    }
+    fn x(&self) -> bool {
+        self.0 & (1 << 12) != 0
+    }
+    fn c(&self) -> bool {
+        self.0 & (1 << 13) != 0
+    }
+    fn v(&self) -> bool {
+        self.0 & (1 << 14) != 0
+    }
+    fn b(&self) -> bool {
+        self.0 & (1 << 15) != 0
+    }
+}
+
+pub struct RC {
+    pub mx: i16,
+    pub my: i16,
+    pub mscroll: i16,
+    key: Key,
+}
+
+pub static mut RC: RC = RC {
+    mx: 0,
+    my: 0,
+    mscroll: 0,
+    key: Key(0),
+};

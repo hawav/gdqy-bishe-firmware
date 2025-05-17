@@ -38,7 +38,7 @@ pub struct FeedbackFrame {
     power_limit: i16,
 }
 
-pub static mut BOOST_FACTOR: f32 = 5000.;
+pub static mut BOOST_FACTOR: f32 = 5500.;
 
 pub fn feedback(data: [u8; 8]) {
     let fb: FeedbackFrame = unsafe { transmute(data) };

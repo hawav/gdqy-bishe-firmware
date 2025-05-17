@@ -10,6 +10,11 @@ rustflags = [
   #"-C", "link-arg=--nmagic",
 ]
 
+[profile.dev]
+opt-level = 3        # 设置 Debug 模式优化级别为 3
+debug = false         # 保留调试信息
+lto = true          # 禁用链接时优化（可选，加快编译）
+
 [build]
 target = "thumbv7em-none-eabihf"
 

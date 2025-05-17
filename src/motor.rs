@@ -15,7 +15,7 @@ const PID_CONFIGS: [PIDConfig; MOTOR_COUNT_FOR_ONE_CAN * 2] = [
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 5
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 6
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 7
-    PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 8
+    PIDConfig { fb:FeedbackType::Angle, p: 20., i: 1. }, // 8
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 9
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 10
     PIDConfig { fb:FeedbackType::Speed, p: 15., i: 0. }, // 11
@@ -76,6 +76,14 @@ impl PID {
         let PIDConfig { p, i, .. } = self.config;
 
         self.out += p * delta_err + i * err;
+
+        self.out = if self.out < -1000. {
+            -1000.
+        } else if self.out > 1000. {
+            1000.
+        } else {
+            self.out
+        };
 
         self.last_err = err;
 

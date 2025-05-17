@@ -4,14 +4,13 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use bxcan::{Can, Frame, StandardId};
+use bxcan::{Can, Frame, Id, StandardId};
 use cortex_m::interrupt::{free, Mutex};
 use rtt_target::{rprint, rprintln};
 use stm32f4xx_hal::{interrupt, pac};
 
 use crate::{
     c620::{self, DJIFeedbackFrame},
-    dm::{self, DMFeedbackFrame},
     gm6020,
     motor::MOTOR_COUNT_FOR_ONE_CAN,
     super_cap,
@@ -74,8 +73,7 @@ impl Motor {
 
     pub fn module_idx(&self) -> MotorIdx {
         let idx = match self.can_id {
-            id if id >= 0x201 && id <= 0x208 => MotorIdx::C620(id as usize - 0x201),
-            id if id >= 0x209 && id <= 0x20b => MotorIdx::GM6020(id as usize - 0x209),
+            id if id >= 0x205 && id <= 0x20b => MotorIdx::GM6020(id as usize - 0x205),
             id if id == 0 => MotorIdx::DM,
             _ => unreachable!(),
         };
@@ -109,55 +107,14 @@ static ONLINE_FLAGS: [AtomicBool; MOTOR_COUNT_FOR_ONE_CAN * 2] =
     [OFFLINE; MOTOR_COUNT_FOR_ONE_CAN * 2];
 
 pub fn handle_frame(can: CAN, frame: Frame) -> Result<(), Error> {
-    let id = match frame.id() {
-        bxcan::Id::Standard(id) => id.as_raw(),
-        bxcan::Id::Extended(_) => unimplemented!(),
+    let Id::Standard(id) = frame.id() else {
+        return Ok(());
     };
 
-    match id {
-        0x211 => {
-            // 超级电容反馈帧
-            let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-            super_cap::feedback(data);
-        }
-        _ => {
-            // rprintln!("{:?} {:?}", can, frame.id());
+    let motor = Motor::try_from((can, id.as_raw()))?;
 
-            let motor = Motor::try_from((can, id))?;
-
-            if !ONLINE_FLAGS[motor.linear_idx()].swap(true, Ordering::Relaxed) {
-                rprint!("{} 号电机 ", motor.linear_idx());
-
-                match motor.module_idx() {
-                    MotorIdx::C620(idx) => {
-                        rprintln!("C620 {} 号电机已连接", idx + 1);
-                    }
-                    MotorIdx::GM6020(idx) => {
-                        rprintln!("GM6020 {} 号电机已连接", idx + 1);
-                    }
-                    MotorIdx::DM => {
-                        rprintln!("达妙电机已连接")
-                    }
-                }
-            }
-
-            match motor.module_idx() {
-                MotorIdx::C620(idx) => {
-                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-                    c620::feedback(motor, DJIFeedbackFrame::from(data));
-                }
-                MotorIdx::GM6020(idx) => {
-                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-                    gm6020::feedback(motor, DJIFeedbackFrame::from(data));
-                }
-                MotorIdx::DM => {
-                    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
-                    dm::feedback(motor, DMFeedbackFrame::new(data));
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
+    let data: [u8; 8] = (&frame.data().unwrap()[..]).try_into().unwrap();
+    gm6020::feedback(motor, DJIFeedbackFrame::from(data));
 
     Ok(())
 }
@@ -170,7 +127,6 @@ pub enum CAN {
 
 #[interrupt]
 fn CAN1_RX0() {
-    // rprintln!("CAN1 中断");
     while let Ok(frame) = free(|cs| CAN1.borrow(cs).borrow_mut().as_mut().unwrap().receive()) {
         if let Err(err) = handle_frame(CAN::CAN1, frame) {
             // rprintln!("{:?}", err);
